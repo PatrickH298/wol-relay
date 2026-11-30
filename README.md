@@ -24,8 +24,15 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://relay-host:8098/wake/deskt
 
 ## Configuration
 
-Config is a JSON file, `/etc/wol-relay/config.json` by default (override
-with `--config`). See [`config.example.json`](config.example.json).
+Config is a JSON file: the path given with `--config`, else the one in the
+`WOL_RELAY_CONFIG` environment variable, else `/etc/wol-relay/config.json`.
+See [`config.example.json`](config.example.json). In a container, set
+`WOL_RELAY_CONFIG` rather than `--config`: the image's health check is a
+second process that reads the same file and never sees the relay's
+arguments.
+
+The relay reads the config, and the tokens it names, once at startup:
+restart it after changing them.
 
 ### `targets`
 
@@ -52,7 +59,7 @@ exactly one token source and a `targets` setting:
 |-------|-------------|
 | `token` | The token itself, inline |
 | `token_file` | Path to a file containing the token, e.g. `/run/secrets/ha_token`. Surrounding whitespace is stripped |
-| `token_env` | Name of an environment variable containing the token |
+| `token_env` | Name of an environment variable containing the token. With Compose the value then sits in the compose file or `.env`; prefer `token_file` or an inline token in a private config ([below](#keeping-the-config-private)) |
 | `targets` | `"*"` for all targets, or a non-empty list of target names |
 
 Tokens are read once at startup, must be printable ASCII with no spaces,
@@ -72,6 +79,21 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 The relay refuses to start on any config error and prints which field is
 wrong (never a token value).
 
+### Keeping the config private
+
+The config names every target and requester, and usually holds the tokens
+too, so treat the whole file as a secret. Keep it, along with any token files
+it names, in one directory that only the relay's uid can read, and mount that
+directory read-only: [`compose.example.yaml`](compose.example.yaml) mounts
+`./secrets` at `/run/secrets` and sets `WOL_RELAY_CONFIG` to
+`/run/secrets/config.json`. The compose file then holds nothing private, so it
+can live in a public repository, and it stays the same when a requester is
+added or removed.
+
+Inside that directory, tokens can be inline in `config.json`, which makes one
+file to write (from a vault, for example), or in token files beside it, which
+lets a token change without touching the config.
+
 ## Image
 
 Published to GitHub Container Registry for `linux/amd64` and `linux/arm64`:
@@ -89,6 +111,12 @@ docker pull ghcr.io/patrickh298/wol-relay:1
 
 Pinning to the major tag (`:1`) is the usual choice: you get fixes and
 features automatically but never a breaking change.
+
+To take every update through a reviewed pull request instead (Renovate, for
+example), pin the release and its digest:
+`ghcr.io/patrickh298/wol-relay:1.1.0@sha256:…`. A new release then arrives
+as a version update. The weekly rebuild republishes the same tags with a new
+digest, so it arrives as a digest update.
 
 Built by the Image job of [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 on every change to `main`, weekly (to pick up base image security updates),
@@ -152,12 +180,12 @@ changes arrive through pull requests, squash-merged, as signed commits, once
 ## Running with Docker Compose
 
 ```sh
-cp config.example.json config.json        # edit targets and requesters
-cp compose.example.yaml compose.yaml      # adjust secrets/environment
-cp .env.example .env                      # set PUID/PGID and env tokens
-mkdir -p secrets
+cp compose.example.yaml compose.yaml      # nothing private goes in it
+cp .env.example .env                      # set PUID/PGID
+mkdir -m 700 secrets
+cp config.example.json secrets/config.json   # edit targets and requesters
 python3 -c "import secrets; print(secrets.token_urlsafe(32))" > secrets/ha_token
-chmod 600 secrets/ha_token
+chmod 600 secrets/config.json secrets/ha_token
 docker compose up -d
 ```
 
@@ -166,13 +194,19 @@ Notes:
 - **Host networking is required.** On a bridge network the broadcast never
   leaves the Docker bridge, and `source_address` must be one of the host's
   own IPs.
-- **`PUID`/`PGID` must be able to read `config.json` and `secrets/*`.**
-  Compose file secrets keep their host ownership and permissions.
+- **`PUID`/`PGID` must be able to read `secrets/` and every file in it.**
+  A bind mount keeps host ownership and permissions.
 - With `bind_host` `0.0.0.0` and host networking, the relay listens on every
   interface on the host. Restrict port 8098 to your requesters with a
   firewall rule.
 - The image has a `HEALTHCHECK` that calls `/health` via
-  `wol_relay.py --healthcheck` (uses 127.0.0.1 when bound to `0.0.0.0`).
+  `wol_relay.py --healthcheck` (uses 127.0.0.1 when bound to `0.0.0.0`). It
+  reads the config named by `WOL_RELAY_CONFIG` and probes every second until
+  the relay first answers, so `docker compose up --wait` returns within
+  seconds.
+- The relay stops within a second of `docker stop` (SIGTERM), with exit
+  code 0; it needs no `init: true`.
+- After changing anything in `secrets/`, `docker compose restart`.
 - `config.json`, `compose.yaml`, `.env`, and `secrets/` are git-ignored.
 
 ## Running directly
@@ -180,5 +214,7 @@ Notes:
 ```sh
 python3 wol_relay.py --config /path/to/config.json
 ```
+
+or set `WOL_RELAY_CONFIG=/path/to/config.json` instead of `--config`.
 
 No packages to install; needs Python 3.8+.
