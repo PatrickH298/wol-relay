@@ -90,9 +90,9 @@ docker pull ghcr.io/patrickh298/wol-relay:1
 Pinning to the major tag (`:1`) is the usual choice: you get fixes and
 features automatically but never a breaking change.
 
-Built by [`.github/workflows/image.yml`](.github/workflows/image.yml) on every
-change to `main`, weekly (to pick up base image security updates), and on
-demand. Pull requests are built and smoke-tested but never published. The
+Built by the Image job of [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+on every change to `main`, weekly (to pick up base image security updates),
+and on demand. Pull requests are built and smoke-tested but never published. The
 weekly rebuild republishes the current release's tags; older releases keep
 the base image they were last built with.
 
@@ -112,10 +112,10 @@ The version is set in one place, `__version__` in `wol_relay.py`. To release:
 
 1. In your PR, bump `__version__` to the next version (`1.0.0` →
    `1.0.1`, `1.1.0`, or `2.0.0`).
-2. Merge it. The workflow publishes the new tags and creates a `vX.Y.Z`
-   git tag and GitHub release with generated notes.
+2. Merge it. CI publishes the new tags and creates a `vX.Y.Z` git tag and
+   GitHub release with generated notes.
 
-The `build` check enforces this on every PR:
+The **Image** check enforces this on every PR ([`ci/version.py`](ci/version.py)):
 
 - Changing anything that goes into the image (`wol_relay.py`, `Dockerfile`,
   `.dockerignore`) without bumping the version fails.
@@ -125,8 +125,29 @@ The `build` check enforces this on every PR:
 - A build from `main` refuses to republish an existing version if the image
   files differ from its release tag.
 
-Dependabot's base image PRs change the `Dockerfile`, so they need a
-version bump (usually PATCH) pushed to their branch before they can merge.
+Renovate's base image PRs change the `Dockerfile`, so they need a version
+bump (usually PATCH) pushed to their branch before they can merge; their
+description says so.
+
+## CI
+
+Every pull request runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+
+- **Lint**: yamllint, shellcheck, actionlint and zizmor, at the versions and
+  hashes pinned in [`ci/requirements.txt`](ci/requirements.txt).
+- **Image**: the version check, then the image built and started the way
+  `compose.example.yaml` runs it and checked end to end
+  ([`ci/smoke-test.sh`](ci/smoke-test.sh)), then built for both platforms.
+  From `main` it publishes, and **Release** tags and releases a new version.
+
+The workflow uses no third-party actions: only GitHub's checkout action,
+pinned to a commit, and the runner's docker CLI. Renovate
+([`renovate.json`](renovate.json)) proposes new base image tags, action
+digests and lint tool versions; nothing merges itself.
+
+[`.github/rulesets/main.json`](.github/rulesets/main.json) protects `main`:
+changes arrive through pull requests, squash-merged, as signed commits, once
+**Lint** and **Image** pass on a branch that is up to date with `main`.
 
 ## Running with Docker Compose
 

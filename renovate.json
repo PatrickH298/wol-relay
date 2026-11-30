@@ -1,0 +1,29 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate proposes new base image tags, action digests and lint tool versions. The base image is not pinned by digest: the weekly rebuild picks up patches within its tag. Nothing merges itself: merging to main publishes the image.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "labels": ["dependencies"],
+  "pip_requirements": {
+    "enabled": false
+  },
+  "pip-compile": {
+    "managerFilePatterns": ["/^ci/requirements\\.txt$/"]
+  },
+  "packageRules": [
+    {
+      "description": "The base image goes into the published image, so its pull request needs a version bump before the Image check passes (README.md, 'Versioning')",
+      "matchManagers": ["dockerfile"],
+      "prBodyNotes": [
+        "Before merging, bump `__version__` in `wol_relay.py` on this branch (usually PATCH): the Image check fails until then."
+      ]
+    },
+    {
+      "description": "CI-only tooling cannot affect the image: one grouped pull request",
+      "matchManagers": ["github-actions", "pip-compile"],
+      "groupName": "CI tooling"
+    }
+  ]
+}
