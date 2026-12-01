@@ -26,16 +26,18 @@ import ipaddress
 import json
 import logging
 import os
+import signal
 import socket
-import urllib.request
+import threading
 import time
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 # MAJOR.MINOR.PATCH. Bump in any change to the image (this script, the
 # Dockerfile, .dockerignore); CI enforces it and publishes matching tags.
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,6 +46,10 @@ logging.basicConfig(
 log = logging.getLogger("wol-relay")
 
 DEFAULT_CONFIG_PATH = "/etc/wol-relay/config.json"
+# Names the config file when --config doesn't. In a container, set this
+# rather than --config: the image's HEALTHCHECK runs a second process that
+# reads the same file and never sees the server's arguments.
+CONFIG_ENV = "WOL_RELAY_CONFIG"
 SEND_COUNT = 3
 SEND_DELAY_SECONDS = 1.0
 REQUEST_TIMEOUT_SECONDS = 10
@@ -390,8 +396,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--config",
-        default=DEFAULT_CONFIG_PATH,
-        help=f"Path to config JSON (default: {DEFAULT_CONFIG_PATH})",
+        default=os.environ.get(CONFIG_ENV) or DEFAULT_CONFIG_PATH,
+        help=f"Path to config JSON (default: ${CONFIG_ENV}, else "
+        f"{DEFAULT_CONFIG_PATH})",
     )
     parser.add_argument(
         "--healthcheck",
@@ -414,11 +421,24 @@ def main() -> None:
 
     handler = make_handler(config)
     server = ThreadingHTTPServer((config["bind_host"], config["bind_port"]), handler)
+
+    # Docker stops a container with SIGTERM. Python installs no handler for
+    # it, and the kernel drops a signal that has none when it is sent to
+    # PID 1, which the relay is in its container: without this, every stop
+    # waits out the stop timeout and ends in SIGKILL. shutdown() runs on
+    # another thread because it waits for serve_forever(), which this thread
+    # is running; serve_forever() then returns within its 0.5 s poll.
+    def stop(_signum, _frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+
     log.info(
-        "wol-relay %s listening on %s:%d, targets: %s, requesters: %s",
+        "wol-relay %s listening on %s:%d, config %s, targets: %s, requesters: %s",
         __version__,
         config["bind_host"],
         config["bind_port"],
+        args.config,
         ", ".join(config["targets"]),
         ", ".join(config["requesters"]),
     )
@@ -428,6 +448,7 @@ def main() -> None:
         pass
     finally:
         server.server_close()
+    log.info("wol-relay stopped")
 
 
 if __name__ == "__main__":

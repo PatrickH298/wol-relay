@@ -1,11 +1,15 @@
 # Copy to compose.yaml, and copy .env.example to .env, then adjust both.
+#
+# Nothing here names a requester or holds a token. Targets, requesters and
+# tokens are all in ./secrets: config.json, and any token files it names. So
+# this file can be public, and adding or removing a requester never changes
+# it.
 services:
   wol-relay:
     # Major version tag: gets fixes and new features, never breaking changes.
+    # To take updates only through reviewed pull requests (Renovate), pin the
+    # release and its digest instead: ghcr.io/patrickh298/wol-relay:1.1.0@sha256:...
     image: ghcr.io/patrickh298/wol-relay:1
-    # To build from this checkout instead, replace `image:` with:
-    # build: .
-    container_name: wol-relay
     restart: unless-stopped
 
     # Required: broadcasts must leave via the host's real VLAN interfaces,
@@ -13,26 +17,18 @@ services:
     # A bridge network would trap the broadcast on the Docker bridge.
     network_mode: host
 
-    # Run as the user that owns config.json and ./secrets/*. Compose file
-    # secrets are bind mounts that keep host ownership and permissions,
-    # so a 0600 secret owned by uid 1000 is unreadable to any other uid.
+    # Run as the user that owns ./secrets and the files in it. A bind mount
+    # keeps host ownership and permissions, so a 0400 file owned by uid 1000
+    # is unreadable to any other uid.
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-    volumes:
-      - ./config.json:/etc/wol-relay/config.json:ro
-
-    # For requesters that use "token_file". Remove if you don't use any.
-    secrets:
-      - ha_token
-
-    # For requesters that use "token_env". Values come from ./.env so the
-    # tokens stay out of this file. Remove if you don't use any.
+    # The relay and the image's health check both read the config from here.
     environment:
-      WOL_TOKEN_PHONE: ${WOL_TOKEN_PHONE:?set WOL_TOKEN_PHONE in .env}
+      WOL_RELAY_CONFIG: /run/secrets/config.json
 
-secrets:
-  ha_token:
-    file: ./secrets/ha_token
+    # config.json, with inline tokens or token_file paths under /run/secrets/.
+    volumes:
+      - ./secrets:/run/secrets:ro

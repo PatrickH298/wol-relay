@@ -19,6 +19,10 @@
     "ci-limited": {
       "token": "ci-limited-inline-token",
       "targets": ["ci-target"]
+    },
+    "ci-file": {
+      "token_file": "/run/secrets/ci_file_token",
+      "targets": ["ci-target"]
     }
   }
 }

@@ -19,12 +19,8 @@
       "targets": "*"
     },
     "phone-shortcut": {
-      "token_env": "WOL_TOKEN_PHONE",
-      "targets": ["desktop"]
-    },
-    "test-laptop": {
       "token": "replace-with-a-long-random-token",
-      "targets": ["desktop", "nas"]
+      "targets": ["desktop"]
     }
   }
 }
