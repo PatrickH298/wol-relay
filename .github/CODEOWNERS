@@ -1,4 +1,3 @@
-# Every change needs approval from the repository owner. The main branch
-# ruleset requires a code-owner review, so this is what limits who can
-# approve (and therefore merge) pull requests.
+# Review requests for every change, so nothing lands unseen. Not required to
+# merge (see .github/rulesets/main.json).
 * @PatrickH298

@@ -1,0 +1,184 @@
+# Lints the repository, and builds, tests and publishes the image.
+#
+# The image is built on every pull request (never published) and published
+# from main: on every push, weekly (to pick up base image security updates),
+# and on demand. Its version is __version__ in wol_relay.py; a new version
+# gets a vX.Y.Z tag and a GitHub release (README.md, "Versioning").
+#
+# Third-party code: only GitHub's own checkout action, pinned to a commit.
+# The image is built and pushed with the runner's docker CLI, and the lint
+# tools are pinned with their hashes in ci/requirements.txt.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly rebuild of the current release, for base image security
+    # updates. Mondays 07:23 UTC.
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded pull request runs, but never a publish mid-push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/patrickh298/wol-relay
+  # Publish only from main (push, schedule, or a manual run on main). Pull
+  # requests, forks' included, only build and test, and never log in.
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  lint:
+    # The job names are the required status checks in
+    # .github/rulesets/main.json; rename them there too.
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install lint tools (versions and hashes pinned in ci/requirements.txt)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install --quiet --require-hashes -r ci/requirements.txt
+          echo "$RUNNER_TEMP/lint/bin" >> "$GITHUB_PATH"
+
+      - name: yamllint
+        run: yamllint --strict .
+
+      - name: shellcheck
+        run: shellcheck ci/*.sh
+
+      - name: actionlint
+        run: actionlint
+
+      - name: zizmor (GitHub Actions security)
+        run: zizmor --persona regular .github/workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  image:
+    name: Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # GHCR push; fork pull requests get a read-only token regardless
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      create_tag: ${{ steps.version.outputs.create_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # full history and tags, for the version checks
+
+      # On a pull request, fails if the image changed without a version bump;
+      # on main, refuses to overwrite a released version with different code.
+      - name: Check version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 ci/version.py check-pr "$BASE_SHA"
+          else
+            python3 ci/version.py check-release
+          fi
+
+      # The native image, in the runner's Docker, so it can be started and
+      # tested before anything is published.
+      - name: Build the test image (amd64)
+        run: docker build --pull --tag wol-relay:ci .
+
+      - name: Smoke test
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ci/smoke-test.sh wol-relay:ci "$VERSION"
+
+      # Version 1.2.3 is published as 1.2.3, 1.2, 1 and latest. The image only
+      # COPYs a Python script onto the base image (no RUN steps), so the arm64
+      # build needs no emulation. A pull request builds both platforms and
+      # keeps nothing.
+      - name: Build both platforms, and publish from main
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REVISION: ${{ github.sha }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          IFS=. read -r major minor _ <<<"$VERSION"
+          description="Wake-on-LAN relay: sends broadcast magic packets on request"
+          platforms=linux/amd64,linux/arm64
+          args=(--platform "$platforms" --pull)
+          for tag in "$VERSION" "$major.$minor" "$major" latest; do
+            args+=(--tag "$IMAGE:$tag")
+          done
+          for label in \
+            "title=wol-relay" \
+            "description=$description" \
+            "version=$VERSION" \
+            "revision=$REVISION" \
+            "source=$SOURCE" \
+            "url=$SOURCE" \
+            "licenses=AGPL-3.0-only" \
+            "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; do
+            args+=(--label "org.opencontainers.image.$label")
+          done
+          # The runner's default builder cannot build for several platforms.
+          docker buildx create --name multi-platform --driver docker-container --use
+          if [ "$PUBLISH" = true ]; then
+            # GHCR reads a multi-platform image's description, source and
+            # license from its index.
+            for key in "description=$description" "source=$SOURCE" "licenses=AGPL-3.0-only"; do
+              args+=(--annotation "index:org.opencontainers.image.$key")
+            done
+            echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+            args+=(--push)
+          else
+            args+=(--output type=cacheonly)
+          fi
+          docker buildx build "${args[@]}" .
+          if [ "$PUBLISH" = true ]; then
+            docker logout ghcr.io
+          fi
+
+  # Tags the commit and creates a GitHub release the first time a version is
+  # published. Weekly rebuilds of an existing version skip this.
+  release:
+    name: Release
+    needs: image
+    if: >-
+      needs.image.outputs.create_tag == 'true' &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the tag and release
+    steps:
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "v$VERSION" \
+            --generate-notes

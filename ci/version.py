@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Version checks for the image workflow.
+"""Version checks for the Image job of .github/workflows/ci.yml.
 
 The version lives in one place: `__version__ = "X.Y.Z"` in wol_relay.py.
 
